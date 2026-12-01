@@ -13,11 +13,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.ExitToApp
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -28,7 +32,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -45,6 +54,8 @@ fun ProfileScreen(
     onOpenWebPortal: (title: String, url: String) -> Unit,
     onLogout: () -> Unit
 ) {
+    var showDiag by remember { mutableStateOf(false) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -161,6 +172,22 @@ fun ProfileScreen(
                         modifier = Modifier.padding(start = 12.dp)
                     )
                 }
+                HorizontalDivider()
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showDiag = true }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.BugReport, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Text(
+                        text = "接口诊断日志 (v1.0.2)",
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.padding(start = 12.dp)
+                    )
+                }
             }
         }
 
@@ -200,5 +227,24 @@ fun ProfileScreen(
                 modifier = Modifier.padding(start = 8.dp)
             )
         }
+    }
+
+    if (showDiag) {
+        val report = synchronized(HaustApi.lastDiagnostics) {
+            if (HaustApi.lastDiagnostics.isEmpty()) "暂无请求记录，请先在首页点击刷新。"
+            else HaustApi.lastDiagnostics.entries.joinToString("\n\n") { (k, v) -> "[$k]\n$v" }
+        }
+        AlertDialog(
+            onDismissRequest = { showDiag = false },
+            title = { Text("接口诊断日志") },
+            text = {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text(report, style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDiag = false }) { Text("关闭") }
+            }
+        )
     }
 }

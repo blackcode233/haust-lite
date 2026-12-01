@@ -95,41 +95,59 @@ object HaustApi {
             }
         }
 
-    private suspend fun getJson(url: String, token: String): JSONObject? = withContext(Dispatchers.IO) {
-        try {
-            val req = Request.Builder()
-                .url(url)
-                .get()
-                .header("X-Id-Token", token)
-                .header("Accept", "application/json")
-                .header("X-Terminal-Info", "android")
-                .build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@withContext null
-                val raw = resp.body?.string().orEmpty()
-                if (raw.isBlank()) null else JSONObject(raw)
-            }
-        } catch (_: Exception) {
-            null
+    // Stores last HTTP status & response snippet per endpoint for in-app diagnostics.
+    val lastDiagnostics = linkedMapOf<String, String>()
+
+    private fun recordDiag(key: String, status: String) {
+        synchronized(lastDiagnostics) {
+            lastDiagnostics[key] = status
         }
     }
 
-    private suspend fun postJson(url: String, token: String, payload: JSONObject): JSONObject? =
+    private fun Request.Builder.addHaustHeaders(token: String): Request.Builder = this
+        .header("X-Id-Token", token)
+        .header("X-Terminal-Info", "app")
+        .header("X-Device-Info", "Android")
+        .header("X-Device-Infos", """{"packagename":"__UNI__AA068AD","version":"1.0.0","system":"Android"}""")
+        .header("Accept", "application/json")
+
+    private suspend fun getJson(url: String, token: String, diagKey: String? = null): JSONObject? =
+        withContext(Dispatchers.IO) {
+            try {
+                val req = Request.Builder()
+                    .url(url)
+                    .get()
+                    .addHaustHeaders(token)
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    diagKey?.let { recordDiag(it, "GET HTTP ${resp.code} | ${raw.take(220)}") }
+                    if (!resp.isSuccessful || raw.isBlank()) return@withContext null
+                    runCatching { JSONObject(raw) }.getOrNull()
+                }
+            } catch (e: Exception) {
+                diagKey?.let { recordDiag(it, "GET ERR: ${e.message}") }
+                null
+            }
+        }
+
+    private suspend fun postJson(url: String, token: String, payload: JSONObject, diagKey: String? = null): JSONObject? =
         withContext(Dispatchers.IO) {
             try {
                 val body = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
                 val req = Request.Builder()
                     .url(url)
                     .post(body)
-                    .header("X-Id-Token", token)
-                    .header("Accept", "application/json")
+                    .addHaustHeaders(token)
                     .build()
                 client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@withContext null
                     val raw = resp.body?.string().orEmpty()
-                    if (raw.isBlank()) null else JSONObject(raw)
+                    diagKey?.let { recordDiag(it, "POST HTTP ${resp.code} | ${raw.take(220)}") }
+                    if (!resp.isSuccessful || raw.isBlank()) return@withContext null
+                    runCatching { JSONObject(raw) }.getOrNull()
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                diagKey?.let { recordDiag(it, "POST ERR: ${e.message}") }
                 null
             }
         }
@@ -181,12 +199,13 @@ object HaustApi {
     suspend fun fetchAllServices(token: String): List<ServiceItem> {
         val collectedIds = fetchCollectedServiceIds(token)
         // 1) Official primary endpoint: POST /v1/service/list with JSON "{}"
-        val root = postJson("$PORTAL_API/v1/service/list", token, JSONObject())
+        val root = postJson("$PORTAL_API/v1/service/list", token, JSONObject(), "services_list")
             // 2) Official fallback: POST /v2/service/serviceShowAll with query params & JSON "{}"
             ?: postJson(
                 "$PORTAL_API/v2/service/serviceShowAll?keyWord=&showType=ALL&returnType=label&showPublic=true&my=false&serviceType=1,2,3,4,5",
                 token,
-                JSONObject()
+                JSONObject(),
+                "services_showAll"
             )
             ?: return emptyList()
 
@@ -280,7 +299,7 @@ object HaustApi {
         val seenIds = mutableSetOf<String>()
 
         // 1) Official flow: GET /v1/cms/Column/getColumnList -> GET /v3/cms/content/getColumncontents
-        val colRoot = getJson("$PORTAL_API/v1/cms/Column/getColumnList", token)
+        val colRoot = getJson("$PORTAL_API/v1/cms/Column/getColumnList", token, "news_columns")
         val columns = colRoot?.optJSONArray("data")
             ?: colRoot?.optJSONObject("data")?.optJSONArray("records")
         if (columns != null && columns.length() > 0) {
@@ -377,7 +396,8 @@ object HaustApi {
 
         val root = getJson(
             "$PORTAL_API/v1/calendar/share/schedule/getEvents?startDate=$startDate&endDate=$endDate",
-            token
+            token,
+            "schedule_events"
         ) ?: return emptyList()
 
         val events = mutableListOf<ScheduleEvent>()
@@ -522,8 +542,8 @@ object HaustApi {
             "apply" -> "/api/ttc/center-list/getInitiateList" to "/v1/transaction/myApplyAll"
             else -> "/api/ttc/center-list/getToDoList" to "/v1/transaction/myTodo"
         }
-        val root = getJson("$TASK_API$primaryPath?pageNo=1&pageSize=20", token)
-            ?: getJson("$TASK_API$fallbackPath?pageNo=1&pageSize=20", token)
+        val root = getJson("$TASK_API$primaryPath?pageNo=1&pageSize=20", token, "tasks_$category")
+            ?: getJson("$TASK_API$fallbackPath?pageNo=1&pageSize=20", token, "tasks_${category}_fb")
             ?: return emptyList()
         val arr = root.optJSONObject("data")?.optJSONArray("records")
             ?: root.optJSONObject("data")?.optJSONArray("list")
