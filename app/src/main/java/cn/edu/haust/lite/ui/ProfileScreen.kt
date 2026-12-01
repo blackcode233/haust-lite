@@ -183,7 +183,7 @@ fun ProfileScreen(
                 ) {
                     Icon(Icons.Default.BugReport, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Text(
-                        text = "接口诊断日志 (v1.0.7)",
+                        text = "接口诊断日志 (v1.0.8)",
                         style = MaterialTheme.typography.bodyLarge,
                         modifier = Modifier.padding(start = 12.dp)
                     )

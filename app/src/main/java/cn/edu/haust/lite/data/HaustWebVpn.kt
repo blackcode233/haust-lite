@@ -240,39 +240,24 @@ object HaustWebVpn {
     }
 
     /**
-     * Rewrites an intranet campus URL to its HAUST WebVPN proxy URL when off-campus.
-     * Leaves public URLs untouched.
+     * Rewrites an intranet campus URL ONLY when `vpn.haust.edu.cn` explicitly published
+     * a WebVPN proxy mapping for that host in `hostProxyMap`.
+     * Never blindly rewrites to `*.vpn.haust.edu.cn` (which fails SSL hostname verification).
      */
     fun rewriteUrlIfNeeded(rawUrl: String): String {
-        if (isIntranetDirect || rawUrl.isBlank()) return rawUrl
+        if (isIntranetDirect || rawUrl.isBlank() || hostProxyMap.isEmpty()) return rawUrl
         val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return rawUrl
         val host = uri.host?.lowercase() ?: return rawUrl
         if (host in PUBLIC_HOSTS || host.endsWith(".$VPN_HOST") || host == VPN_HOST) {
             return rawUrl
         }
-        val isCampusIntranet = host.endsWith(".haust.edu.cn") ||
-            host.startsWith("10.") ||
-            host.startsWith("172.") ||
-            host.startsWith("192.168.")
-        if (!isCampusIntranet) return rawUrl
-
-        val scheme = uri.scheme?.lowercase() ?: "http"
+        val proxyOrigin = hostProxyMap[host] ?: return rawUrl
         val pathAndQuery = buildString {
             append(uri.encodedPath.orEmpty().ifBlank { "/" })
             if (!uri.encodedQuery.isNullOrBlank()) append("?${uri.encodedQuery}")
             if (!uri.encodedFragment.isNullOrBlank()) append("#${uri.encodedFragment}")
         }
-
-        // 1) Prefer exact discovered proxy origin from aTrust resource list
-        hostProxyMap[host]?.let { proxyOrigin ->
-            return "$proxyOrigin$pathAndQuery"
-        }
-
-        // 2) Standard Sangfor aTrust wildcard WebVPN rule
-        val encodedHost = host.replace('.', '-')
-        val suffix = if (scheme == "https") "-s" else ""
-        val portSuffix = if (uri.port > 0 && uri.port != 80 && uri.port != 443) "-${uri.port}" else ""
-        return "https://$encodedHost$suffix$portSuffix.$VPN_HOST$pathAndQuery"
+        return "$proxyOrigin$pathAndQuery"
     }
 
     fun getVpnCookies(): Map<String, String> = vpnCookies.toMap()
