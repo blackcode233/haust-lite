@@ -17,6 +17,9 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
@@ -176,25 +179,54 @@ object HaustApi {
     }
 
     suspend fun fetchAllServices(token: String): List<ServiceItem> {
-        val root = getJson("$PORTAL_API/v2/service/serviceShowAll", token)
-            ?: getJson("$PORTAL_API/v1/service/list", token)
-            ?: return emptyList()
         val collectedIds = fetchCollectedServiceIds(token)
+        // 1) Official primary endpoint: POST /v1/service/list with JSON "{}"
+        val root = postJson("$PORTAL_API/v1/service/list", token, JSONObject())
+            // 2) Official fallback: POST /v2/service/serviceShowAll with query params & JSON "{}"
+            ?: postJson(
+                "$PORTAL_API/v2/service/serviceShowAll?keyWord=&showType=ALL&returnType=label&showPublic=true&my=false&serviceType=1,2,3,4,5",
+                token,
+                JSONObject()
+            )
+            ?: return emptyList()
+
         val result = mutableListOf<ServiceItem>()
+        val seenIds = mutableSetOf<String>()
+
+        fun addIfNew(item: ServiceItem) {
+            val key = item.id.ifBlank { "${item.name}|${item.url}" }
+            if (seenIds.add(key)) result.add(item)
+        }
+
         val dataAny = root.opt("data")
-        if (dataAny is JSONArray) {
-            for (i in 0 until dataAny.length()) {
-                val obj = dataAny.optJSONObject(i) ?: continue
-                val children = obj.optJSONArray("serviceList") ?: obj.optJSONArray("services")
+        val groups: JSONArray? = when (dataAny) {
+            is JSONArray -> dataAny
+            is JSONObject -> dataAny.optJSONArray("list")
+                ?: dataAny.optJSONArray("records")
+                ?: dataAny.optJSONArray("services")
+            else -> null
+        }
+
+        if (groups != null) {
+            for (i in 0 until groups.length()) {
+                val obj = groups.optJSONObject(i) ?: continue
+                val children = obj.optJSONArray("services")
+                    ?: obj.optJSONArray("serviceList")
+                    ?: obj.optJSONArray("children")
                 if (children != null) {
-                    val cat = obj.optString("name", obj.optString("tagName", "校园服务"))
+                    val cat = obj.optString("name")
+                        .ifBlank { obj.optString("labelName") }
+                        .ifBlank { obj.optString("tagName") }
+                        .ifBlank { obj.optString("title", "校园服务") }
                     for (j in 0 until children.length()) {
                         children.optJSONObject(j)?.let { s ->
-                            result.add(parseService(s, cat, collectedIds))
+                            addIfNew(parseService(s, cat, collectedIds))
                         }
                     }
                 } else {
-                    result.add(parseService(obj, obj.optString("tagName", "校园服务"), collectedIds))
+                    val cat = obj.optString("categoryName")
+                        .ifBlank { obj.optString("tagName", "校园服务") }
+                    addIfNew(parseService(obj, cat, collectedIds))
                 }
             }
         }
@@ -206,7 +238,8 @@ object HaustApi {
         val arr = root.optJSONArray("data") ?: return emptySet()
         val set = mutableSetOf<String>()
         for (i in 0 until arr.length()) {
-            val id = arr.optJSONObject(i)?.optString("id").orEmpty()
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.optString("id").ifBlank { o.optString("serviceId") }
             if (id.isNotBlank()) set.add(id)
         }
         return set
@@ -219,73 +252,229 @@ object HaustApi {
     }
 
     private fun parseService(obj: JSONObject, defaultCat: String, collectedIds: Set<String>): ServiceItem {
-        val id = obj.optString("id", obj.optString("serviceId", ""))
+        val id = obj.optString("id").ifBlank { obj.optString("serviceId", "") }
+        val name = obj.optString("serviceName")
+            .ifBlank { obj.optString("name") }
+            .ifBlank { obj.optString("title", "未命名服务") }
+        val url = obj.optString("serviceUrl")
+            .ifBlank { obj.optString("mobileUrl") }
+            .ifBlank { obj.optString("h5Url") }
+            .ifBlank { obj.optString("url", "") }
+        val desc = obj.optString("serviceDesc")
+            .ifBlank { obj.optString("description") }
+            .ifBlank { obj.optString("summary", "") }
+        val cat = obj.optString("categoryName")
+            .ifBlank { obj.optString("tagName", defaultCat) }
         return ServiceItem(
             id = id,
-            name = obj.optString("name", obj.optString("serviceName", "未命名服务")),
-            category = obj.optString("categoryName", defaultCat),
-            url = obj.optString("serviceUrl", obj.optString("url", "")),
-            description = obj.optString("description", obj.optString("summary", "")),
+            name = name,
+            category = cat,
+            url = url,
+            description = desc,
             isCollected = id in collectedIds || obj.optBoolean("isCollect", false)
         )
     }
 
     suspend fun fetchNews(token: String): List<NewsItem> {
-        val root = getJson("$PORTAL_API/v3/cms/newInfos?pageNo=1&pageSize=20", token)
-            ?: getJson("$PORTAL_API/v1/cms/content/getHotCms", token)
-            ?: return emptyList()
-        val arr = root.optJSONObject("data")?.optJSONArray("records")
-            ?: root.optJSONArray("data")
-            ?: return emptyList()
         val list = mutableListOf<NewsItem>()
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            list.add(
-                NewsItem(
-                    id = o.optString("id", "$i"),
-                    title = o.optString("title", "校园资讯"),
-                    columnName = o.optString("columnName", "校园公告"),
-                    publishTime = o.optString("publishTime", o.optString("createTime", "")),
-                    summary = o.optString("summary", ""),
-                    contentHtml = o.optString("content", ""),
-                    url = o.optString("url", "")
-                )
-            )
+        val seenIds = mutableSetOf<String>()
+
+        // 1) Official flow: GET /v1/cms/Column/getColumnList -> GET /v3/cms/content/getColumncontents
+        val colRoot = getJson("$PORTAL_API/v1/cms/Column/getColumnList", token)
+        val columns = colRoot?.optJSONArray("data")
+            ?: colRoot?.optJSONObject("data")?.optJSONArray("records")
+        if (columns != null && columns.length() > 0) {
+            val maxCols = minOf(columns.length(), 4)
+            for (c in 0 until maxCols) {
+                val col = columns.optJSONObject(c) ?: continue
+                val colId = col.optString("id").ifBlank { col.optString("columnId") }
+                val colName = col.optString("name").ifBlank { col.optString("columnName", "校园公告") }
+                if (colId.isBlank()) continue
+
+                val url = "$PORTAL_API/v3/cms/content/getColumncontents" +
+                    "?columnId=$colId&pageNo=1&pageSize=8&loadContent=false&loadPicContents=false"
+                val contentRoot = getJson(url, token) ?: continue
+                val dataObj = contentRoot.optJSONObject("data")
+                val arr = dataObj?.optJSONArray("allContents")
+                    ?: dataObj?.optJSONArray("records")
+                    ?: dataObj?.optJSONArray("contents")
+                    ?: contentRoot.optJSONArray("data")
+                    ?: continue
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id", "${colId}_$i")
+                    if (!seenIds.add(id)) continue
+                    list.add(parseNewsItem(o, colName, id))
+                }
+            }
+        }
+
+        // 2) Fallback: hot CMS news if column list was empty
+        if (list.isEmpty()) {
+            val hotRoot = getJson("$PORTAL_API/v1/cms/content/getHotCms", token)
+            val arr = hotRoot?.optJSONObject("data")?.optJSONArray("allContents")
+                ?: hotRoot?.optJSONObject("data")?.optJSONArray("records")
+                ?: hotRoot?.optJSONArray("data")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id", "hot_$i")
+                    if (seenIds.add(id)) list.add(parseNewsItem(o, "校园资讯", id))
+                }
+            }
         }
         return list
+    }
+
+    private fun parseNewsItem(o: JSONObject, defaultCol: String, id: String): NewsItem {
+        val rawUrl = o.optString("url")
+            .ifBlank { o.optString("contentUrl") }
+            .ifBlank { o.optString("linkUrl") }
+            .ifBlank { o.optString("detailUrl", "") }
+        return NewsItem(
+            id = id,
+            title = o.optString("title", "校园资讯"),
+            columnName = o.optString("columnName").ifBlank { defaultCol },
+            publishTime = o.optString("publishTime")
+                .ifBlank { o.optString("releaseTime") }
+                .ifBlank { o.optString("createTime", "") },
+            summary = o.optString("summary")
+                .ifBlank { o.optString("description") }
+                .ifBlank { o.optString("subTitle", "") },
+            contentHtml = o.optString("content", ""),
+            url = rawUrl
+        )
     }
 
     suspend fun fetchCurrentWeek(token: String): Int {
         val root = getJson("$PORTAL_API/v1/calendar/share/schedule/getWeekOfTeaching", token) ?: return 1
         val d = root.optJSONObject("data")
-        return d?.optInt("week", d.optInt("currentWeek", 1))?.coerceIn(1, 24) ?: 1
+        if (d != null) {
+            val w = d.optInt("week", -1).takeIf { it > 0 }
+                ?: d.optInt("teachingWeek", -1).takeIf { it > 0 }
+                ?: d.optInt("currentWeek", -1).takeIf { it > 0 }
+                ?: d.optInt("weekNo", 1)
+            return w.coerceIn(1, 24)
+        }
+        return root.optInt("data", 1).coerceIn(1, 24)
     }
 
-    suspend fun fetchScheduleEvents(token: String, week: Int): List<ScheduleEvent> {
-        val root = getJson("$PORTAL_API/v1/calendar/share/schedule/getEvents?week=$week", token)
-            ?: return emptyList()
-        val arr = root.optJSONArray("data") ?: return emptyList()
-        val events = mutableListOf<ScheduleEvent>()
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            val startSec = o.optInt("startSection", o.optInt("beginSection", 1)).coerceIn(1, 12)
-            val endSec = o.optInt("endSection", startSec + 1).coerceIn(startSec, 12)
-            events.add(
-                ScheduleEvent(
-                    id = o.optString("id", "$i"),
-                    title = o.optString("title", o.optString("courseName", "日程")),
-                    location = o.optString("address", o.optString("location", "")),
-                    teacher = o.optString("teacher", ""),
-                    dayOfWeek = o.optInt("dayOfWeek", o.optInt("weekDay", 1)).coerceIn(1, 7),
-                    startSection = startSec,
-                    endSection = endSec,
-                    startTime = o.optString("startTime", ""),
-                    endTime = o.optString("endTime", ""),
-                    isPersonal = o.optBoolean("isPersonal", false)
-                )
-            )
+    /**
+     * Fetches weekly schedule using HAUST's real date-range contract:
+     * GET /v1/calendar/share/schedule/getEvents?startDate=YYYY-MM-DD&endDate=YYYY-MM-DD
+     * Response: { data: { schedule: { "YYYY-MM-DD": { calendarList: [...] } } } }
+     */
+    suspend fun fetchScheduleEvents(token: String, weekOffsetFromCurrent: Int = 0): List<ScheduleEvent> {
+        val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.CHINA)
+        val cal = Calendar.getInstance(Locale.CHINA).apply {
+            firstDayOfWeek = Calendar.MONDAY
+            set(Calendar.DAY_OF_WEEK, Calendar.MONDAY)
+            add(Calendar.WEEK_OF_YEAR, weekOffsetFromCurrent)
         }
-        return events
+        val startDate = sdf.format(cal.time)
+        cal.add(Calendar.DAY_OF_YEAR, 6)
+        val endDate = sdf.format(cal.time)
+
+        val root = getJson(
+            "$PORTAL_API/v1/calendar/share/schedule/getEvents?startDate=$startDate&endDate=$endDate",
+            token
+        ) ?: return emptyList()
+
+        val events = mutableListOf<ScheduleEvent>()
+        val dataObj = root.optJSONObject("data")
+        val scheduleMap = dataObj?.optJSONObject("schedule")
+
+        if (scheduleMap != null) {
+            val keys = scheduleMap.keys()
+            while (keys.hasNext()) {
+                val dateKey = keys.next()
+                val dayOfWeek = parseDayOfWeek(dateKey, sdf)
+                val dayObj = scheduleMap.optJSONObject(dateKey) ?: continue
+                val list = dayObj.optJSONArray("calendarList") ?: continue
+                for (i in 0 until list.length()) {
+                    val o = list.optJSONObject(i) ?: continue
+                    events.add(parseScheduleEvent(o, dayOfWeek, "${dateKey}_$i"))
+                }
+            }
+        } else {
+            val arr = root.optJSONArray("data") ?: dataObj?.optJSONArray("calendarList")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val day = o.optInt("dayOfWeek", o.optInt("weekDay", 1)).coerceIn(1, 7)
+                    events.add(parseScheduleEvent(o, day, "$i"))
+                }
+            }
+        }
+        return events.sortedWith(compareBy({ it.dayOfWeek }, { it.startSection }, { it.startTime }))
+    }
+
+    private fun parseDayOfWeek(dateStr: String, sdf: SimpleDateFormat): Int {
+        return try {
+            val d = sdf.parse(dateStr.take(10)) ?: return 1
+            val c = Calendar.getInstance(Locale.CHINA).apply { time = d }
+            when (c.get(Calendar.DAY_OF_WEEK)) {
+                Calendar.MONDAY -> 1
+                Calendar.TUESDAY -> 2
+                Calendar.WEDNESDAY -> 3
+                Calendar.THURSDAY -> 4
+                Calendar.FRIDAY -> 5
+                Calendar.SATURDAY -> 6
+                Calendar.SUNDAY -> 7
+                else -> 1
+            }
+        } catch (_: Exception) {
+            1
+        }
+    }
+
+    private fun inferSectionFromTime(startTime: String): Int {
+        val hour = startTime.take(2).toIntOrNull() ?: return 1
+        return when {
+            hour < 10 -> 1
+            hour < 12 -> 3
+            hour < 16 -> 5
+            hour < 18 -> 7
+            else -> 9
+        }
+    }
+
+    private fun parseScheduleEvent(o: JSONObject, dayOfWeek: Int, fallbackId: String): ScheduleEvent {
+        val startTime = o.optString("startTime")
+            .ifBlank { o.optString("startDate").substringAfter(" ", "") }
+            .take(5)
+        val endTime = o.optString("endTime")
+            .ifBlank { o.optString("endDate").substringAfter(" ", "") }
+            .take(5)
+        val rawStartSec = o.optInt("startSection", o.optInt("beginSection", -1))
+        val startSec = if (rawStartSec in 1..12) rawStartSec else inferSectionFromTime(startTime)
+        val rawEndSec = o.optInt("endSection", -1)
+        val endSec = if (rawEndSec in startSec..12) rawEndSec else (startSec + 1).coerceAtMost(12)
+
+        val title = o.optString("scheduleTitle")
+            .ifBlank { o.optString("title") }
+            .ifBlank { o.optString("name") }
+            .ifBlank { o.optString("courseName") }
+            .ifBlank { o.optString("summary", "日程") }
+        val location = o.optString("address")
+            .ifBlank { o.optString("location") }
+            .ifBlank { o.optString("place", "") }
+        val teacher = o.optString("teacher")
+            .ifBlank { o.optString("teacherName") }
+            .ifBlank { o.optString("calendarName", "") }
+
+        return ScheduleEvent(
+            id = o.optString("id").ifBlank { fallbackId },
+            title = title,
+            location = location,
+            teacher = teacher,
+            dayOfWeek = dayOfWeek,
+            startSection = startSec,
+            endSection = endSec,
+            startTime = startTime,
+            endTime = endTime,
+            isPersonal = o.optBoolean("isPersonal", false)
+        )
     }
 
     suspend fun savePersonalSchedule(token: String, title: String, location: String, dayOfWeek: Int, startSection: Int): Boolean {
@@ -302,6 +491,7 @@ object HaustApi {
         val root = getJson("$MESSAGE_API/api/v1/messageCenter/listMessageRecord?pageNo=1&pageSize=20", token)
             ?: return emptyList()
         val arr = root.optJSONObject("data")?.optJSONArray("records")
+            ?: root.optJSONObject("data")?.optJSONArray("list")
             ?: root.optJSONArray("data")
             ?: return emptyList()
         val list = mutableListOf<MessageItem>()
@@ -327,13 +517,16 @@ object HaustApi {
     }
 
     suspend fun fetchTasks(token: String, category: String): List<TaskItem> {
-        val path = when (category) {
-            "done" -> "/v1/transaction/myHandle"
-            "apply" -> "/v1/transaction/myApplyAll"
-            else -> "/v1/transaction/myTodo"
+        val (primaryPath, fallbackPath) = when (category) {
+            "done" -> "/api/ttc/center-list/getHandleList" to "/v1/transaction/myHandle"
+            "apply" -> "/api/ttc/center-list/getInitiateList" to "/v1/transaction/myApplyAll"
+            else -> "/api/ttc/center-list/getToDoList" to "/v1/transaction/myTodo"
         }
-        val root = getJson("$TASK_API$path?pageNo=1&pageSize=20", token) ?: return emptyList()
+        val root = getJson("$TASK_API$primaryPath?pageNo=1&pageSize=20", token)
+            ?: getJson("$TASK_API$fallbackPath?pageNo=1&pageSize=20", token)
+            ?: return emptyList()
         val arr = root.optJSONObject("data")?.optJSONArray("records")
+            ?: root.optJSONObject("data")?.optJSONArray("list")
             ?: root.optJSONArray("data")
             ?: return emptyList()
         val list = mutableListOf<TaskItem>()

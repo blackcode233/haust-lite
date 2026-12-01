@@ -83,6 +83,7 @@ private fun HaustLiteRoot(session: SessionStore) {
     var summary by remember { mutableStateOf(CampusCardSummary()) }
     var services by remember { mutableStateOf<List<ServiceItem>>(emptyList()) }
     var news by remember { mutableStateOf<List<NewsItem>>(emptyList()) }
+    var baseCurrentWeek by remember { mutableIntStateOf(1) }
     var currentWeek by remember { mutableIntStateOf(1) }
     var scheduleEvents by remember { mutableStateOf<List<ScheduleEvent>>(emptyList()) }
     var messages by remember { mutableStateOf<List<MessageItem>>(emptyList()) }
@@ -119,8 +120,9 @@ private fun HaustLiteRoot(session: SessionStore) {
             services = svcJob.await()
             news = newsJob.await()
             val wk = weekJob.await()
+            baseCurrentWeek = wk
             currentWeek = wk
-            scheduleEvents = HaustApi.fetchScheduleEvents(token, wk)
+            scheduleEvents = HaustApi.fetchScheduleEvents(token, 0)
             messages = msgJob.await()
             tasks = todoJob.await() + doneJob.await() + applyJob.await()
         }
@@ -217,7 +219,10 @@ private fun HaustLiteRoot(session: SessionStore) {
                                 currentWeek = wk
                                 if (!isDemo) {
                                     scope.launch {
-                                        scheduleEvents = HaustApi.fetchScheduleEvents(session.idToken, wk)
+                                        scheduleEvents = HaustApi.fetchScheduleEvents(
+                                            session.idToken,
+                                            wk - baseCurrentWeek
+                                        )
                                     }
                                 }
                             },
