@@ -7,7 +7,10 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
+import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.SslErrorHandler
@@ -157,7 +160,12 @@ class WebViewActivity : ComponentActivity() {
                             .fillMaxSize()
                             .padding(innerPadding),
                         factory = { ctx ->
+                            WebView.setWebContentsDebuggingEnabled(true)
                             WebView(ctx).apply {
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
                                 webViewRef = this
                                 val cm = CookieManager.getInstance()
                                 cm.setAcceptCookie(true)
@@ -171,13 +179,16 @@ class WebViewActivity : ComponentActivity() {
                                 cm.flush()
                                 settings.apply {
                                     javaScriptEnabled = true
+                                    javaScriptCanOpenWindowsAutomatically = true
                                     domStorageEnabled = true
                                     databaseEnabled = true
+                                    allowFileAccess = true
+                                    allowContentAccess = true
                                     useWideViewPort = true
                                     loadWithOverviewMode = true
                                     builtInZoomControls = true
                                     displayZoomControls = false
-                                    mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                    mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                                     userAgentString = "${userAgentString} uni-app SuperApp"
                                 }
                                 webChromeClient = object : WebChromeClient() {
@@ -255,11 +266,13 @@ class WebViewActivity : ComponentActivity() {
 
                                     override fun onPageFinished(view: WebView?, url: String?) {
                                         Log.d("HaustWebView", "onPageFinished: $url")
-                                        view?.evaluateJavascript(
-                                            "(function(){return (document.title||'') + ' | ' + (document.body ? document.body.innerText.slice(0,180) : '');})()"
-                                        ) { snippet ->
-                                            Log.d("HaustWebView", "DOM: $snippet")
-                                        }
+                                        Handler(Looper.getMainLooper()).postDelayed({
+                                            view?.evaluateJavascript(
+                                                "(function(){return 'H=' + document.documentElement.scrollHeight + ' | ' + (document.title||'') + ' | ' + (document.body ? document.body.innerText.replace(/\\s+/g,' ').slice(0,220) : '');})()"
+                                            ) { snippet ->
+                                                Log.d("HaustWebView", "DOM_2S: $snippet")
+                                            }
+                                        }, 2000)
                                         if (captureToken && view != null) {
                                             // Also inspect localStorage / cookies for idToken after CAS redirect
                                             view.evaluateJavascript(

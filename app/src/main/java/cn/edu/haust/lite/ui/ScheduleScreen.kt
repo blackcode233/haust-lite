@@ -25,6 +25,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -50,7 +51,8 @@ fun ScheduleScreen(
     events: List<ScheduleEvent>,
     onChangeWeek: (Int) -> Unit,
     onAddPersonalEvent: (title: String, location: String, dayOfWeek: Int, startSection: Int) -> Unit,
-    onOpenCourseTableService: (() -> Unit)? = null
+    onOpenCourseTableService: (() -> Unit)? = null,
+    onOpenWebVpn: (() -> Unit)? = null
 ) {
     var selectedDay by remember { mutableIntStateOf(1) }
     var detailEvent by remember { mutableStateOf<ScheduleEvent?>(null) }
@@ -152,7 +154,13 @@ fun ScheduleScreen(
                     if (onOpenCourseTableService != null) {
                         Spacer(modifier = Modifier.height(14.dp))
                         Button(onClick = onOpenCourseTableService) {
-                            Text("打开「课表查询」服务")
+                            Text("打开「课表查询」服务（校园网）")
+                        }
+                    }
+                    if (onOpenWebVpn != null) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(onClick = onOpenWebVpn) {
+                            Text("外网通过河科大 WebVPN 访问")
                         }
                     }
                 }

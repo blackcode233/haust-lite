@@ -256,6 +256,14 @@ private fun HaustLiteRoot(session: SessionStore) {
                                             tokenAccept = svc.tokenAccept
                                         )
                                     }
+                                },
+                                onOpenWebVpn = {
+                                    WebViewActivity.openService(
+                                        context,
+                                        "河科大 WebVPN",
+                                        "https://vpn.haust.edu.cn/",
+                                        useCasSso = false
+                                    )
                                 }
                             )
                         }
