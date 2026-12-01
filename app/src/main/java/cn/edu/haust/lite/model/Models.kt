@@ -23,7 +23,8 @@ data class ServiceItem(
     val category: String,
     val url: String,
     val description: String = "",
-    val isCollected: Boolean = false
+    val isCollected: Boolean = false,
+    val tokenAccept: String = ""
 )
 
 data class NewsItem(

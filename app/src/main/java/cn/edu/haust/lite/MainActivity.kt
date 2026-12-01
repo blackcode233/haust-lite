@@ -187,7 +187,7 @@ private fun HaustLiteRoot(session: SessionStore) {
                             isDemo = isDemo,
                             onRefresh = { loadAllData() },
                             onOpenService = { svc ->
-                                WebViewActivity.openService(context, svc.name, svc.url)
+                                WebViewActivity.openService(context, svc.name, svc.url, tokenAccept = svc.tokenAccept)
                             },
                             onOpenNewsUrl = { title, url ->
                                 WebViewActivity.openService(context, title, url)
@@ -197,7 +197,7 @@ private fun HaustLiteRoot(session: SessionStore) {
                         MainTab.SERVICE -> ServiceScreen(
                             services = services,
                             onOpenService = { svc ->
-                                WebViewActivity.openService(context, svc.name, svc.url)
+                                WebViewActivity.openService(context, svc.name, svc.url, tokenAccept = svc.tokenAccept)
                             },
                             onToggleCollect = { svc ->
                                 val target = !svc.isCollected

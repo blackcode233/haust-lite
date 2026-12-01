@@ -62,12 +62,13 @@ class WebViewActivity : ComponentActivity() {
         val initialTitle = intent.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "校园服务" }
         val captureToken = intent.getBooleanExtra(EXTRA_CAPTURE_TOKEN, false)
         val useCasSso = intent.getBooleanExtra(EXTRA_USE_CAS_SSO, true)
+        val tokenAccept = intent.getStringExtra(EXTRA_TOKEN_ACCEPT).orEmpty()
         pageTitle = initialTitle
 
         val targetUrl = if (captureToken || !useCasSso) {
             rawUrl.ifBlank { HaustApi.SUPERAPP_H5 }
         } else {
-            HaustApi.buildCasSsoUrl(rawUrl, session.idToken)
+            HaustApi.buildServiceUrl(rawUrl, session.idToken, tokenAccept)
         }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -223,13 +224,21 @@ class WebViewActivity : ComponentActivity() {
         const val EXTRA_TITLE = "extra_title"
         const val EXTRA_CAPTURE_TOKEN = "extra_capture_token"
         const val EXTRA_USE_CAS_SSO = "extra_use_cas_sso"
+        const val EXTRA_TOKEN_ACCEPT = "extra_token_accept"
         const val RESULT_ID_TOKEN = "result_id_token"
 
-        fun openService(context: Context, title: String, url: String, useCasSso: Boolean = true) {
+        fun openService(
+            context: Context,
+            title: String,
+            url: String,
+            useCasSso: Boolean = true,
+            tokenAccept: String = ""
+        ) {
             val intent = Intent(context, WebViewActivity::class.java).apply {
                 putExtra(EXTRA_TITLE, title)
                 putExtra(EXTRA_URL, url)
                 putExtra(EXTRA_USE_CAS_SSO, useCasSso)
+                putExtra(EXTRA_TOKEN_ACCEPT, tokenAccept)
                 putExtra(EXTRA_CAPTURE_TOKEN, false)
             }
             context.startActivity(intent)

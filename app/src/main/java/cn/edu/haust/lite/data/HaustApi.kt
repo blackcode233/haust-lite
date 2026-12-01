@@ -42,17 +42,61 @@ object HaustApi {
         .followRedirects(true)
         .build()
 
+    private fun JSONObject.optStr(key: String, fallback: String = ""): String {
+        if (isNull(key)) return fallback
+        val v = optString(key, "").trim()
+        return if (v.isEmpty() || v.equals("null", ignoreCase = true)) fallback else v
+    }
+
+    private fun appendQueryParam(url: String, key: String, value: String): String {
+        val hashIdx = url.indexOf('#')
+        val quesIdx = url.indexOf('?')
+        val encodedVal = URLEncoder.encode(value, "UTF-8")
+        return if (hashIdx != -1 && (quesIdx == -1 || quesIdx < hashIdx)) {
+            val beforeHash = url.substring(0, hashIdx)
+            val hashPart = url.substring(hashIdx)
+            val sep = if (beforeHash.contains('?')) "&" else "?"
+            "$beforeHash$sep$key=$encodedVal$hashPart"
+        } else {
+            val sep = if (quesIdx != -1) "&" else "?"
+            "$url$sep$key=$encodedVal"
+        }
+    }
+
     /**
-     * Builds the official CAS SSO link used by HAUST SuperApp when opening any campus H5 service.
+     * Exact port of HAUST SuperApp's `addParamByTokenAccept` + CAS URL handling.
+     * Only wraps with CAS login when `tokenAccept` specifies `tokenType == "cas"`.
      */
-    fun buildCasSsoUrl(targetUrl: String, idToken: String): String {
+    fun buildServiceUrl(targetUrl: String, idToken: String, tokenAccept: String = ""): String {
         if (targetUrl.isBlank()) return SUPERAPP_H5
         if (idToken.isBlank()) return targetUrl
-        if (targetUrl.startsWith(CAS_URL)) {
-            return if (targetUrl.contains("idToken=")) targetUrl else "$targetUrl&idToken=$idToken"
+        var url = targetUrl.trim()
+        var handled = false
+
+        if (tokenAccept.isNotBlank()) {
+            val arr = runCatching { JSONArray(tokenAccept) }.getOrNull()
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val tokenType = item.optStr("tokenType").lowercase(Locale.ROOT)
+                    val tokenKey = item.optStr("tokenKey")
+                    if (tokenType.isBlank() || tokenKey.isBlank()) continue
+                    if (tokenType == "cas" && !url.startsWith(tokenKey)) {
+                        val encoded = URLEncoder.encode(url, "UTF-8")
+                        url = "$tokenKey?service=$encoded&idToken=$idToken"
+                        handled = true
+                    } else if (tokenType == "url") {
+                        url = appendQueryParam(url, tokenKey, idToken)
+                        handled = true
+                    }
+                }
+            }
         }
-        val encoded = URLEncoder.encode(targetUrl, "UTF-8")
-        return "${CAS_URL}login?service=$encoded&idToken=$idToken"
+
+        if (!handled && url.startsWith(CAS_URL) && !url.contains("idToken=")) {
+            url = appendQueryParam(url, "idToken", idToken)
+        }
+        return url
     }
 
     /**
@@ -271,26 +315,28 @@ object HaustApi {
     }
 
     private fun parseService(obj: JSONObject, defaultCat: String, collectedIds: Set<String>): ServiceItem {
-        val id = obj.optString("id").ifBlank { obj.optString("serviceId", "") }
-        val name = obj.optString("serviceName")
-            .ifBlank { obj.optString("name") }
-            .ifBlank { obj.optString("title", "未命名服务") }
-        val url = obj.optString("serviceUrl")
-            .ifBlank { obj.optString("mobileUrl") }
-            .ifBlank { obj.optString("h5Url") }
-            .ifBlank { obj.optString("url", "") }
-        val desc = obj.optString("serviceDesc")
-            .ifBlank { obj.optString("description") }
-            .ifBlank { obj.optString("summary", "") }
-        val cat = obj.optString("categoryName")
-            .ifBlank { obj.optString("tagName", defaultCat) }
+        val id = obj.optStr("id").ifBlank { obj.optStr("serviceId") }
+        val name = obj.optStr("serviceName")
+            .ifBlank { obj.optStr("name") }
+            .ifBlank { obj.optStr("title", "未命名服务") }
+        val url = obj.optStr("serviceUrl")
+            .ifBlank { obj.optStr("mobileUrl") }
+            .ifBlank { obj.optStr("h5Url") }
+            .ifBlank { obj.optStr("url") }
+        val desc = obj.optStr("serviceDesc")
+            .ifBlank { obj.optStr("description") }
+            .ifBlank { obj.optStr("summary") }
+        val cat = obj.optStr("categoryName")
+            .ifBlank { obj.optStr("tagName", defaultCat) }
+        val tokenAccept = obj.optStr("tokenAccept")
         return ServiceItem(
             id = id,
             name = name,
             category = cat,
             url = url,
             description = desc,
-            isCollected = id in collectedIds || obj.optBoolean("isCollect", false)
+            isCollected = id in collectedIds || obj.optBoolean("isCollect", false),
+            tokenAccept = tokenAccept
         )
     }
 
@@ -346,29 +392,42 @@ object HaustApi {
     }
 
     private fun parseNewsItem(o: JSONObject, defaultCol: String, id: String): NewsItem {
-        val rawUrl = o.optString("url")
-            .ifBlank { o.optString("contentUrl") }
-            .ifBlank { o.optString("linkUrl") }
-            .ifBlank { o.optString("detailUrl", "") }
+        val rawUrl = o.optStr("url")
+            .ifBlank { o.optStr("contentUrl") }
+            .ifBlank { o.optStr("linkUrl") }
+            .ifBlank { o.optStr("detailUrl") }
         return NewsItem(
             id = id,
-            title = o.optString("title", "校园资讯"),
-            columnName = o.optString("columnName").ifBlank { defaultCol },
-            publishTime = o.optString("publishTime")
-                .ifBlank { o.optString("releaseTime") }
-                .ifBlank { o.optString("createTime", "") },
-            summary = o.optString("summary")
-                .ifBlank { o.optString("description") }
-                .ifBlank { o.optString("subTitle", "") },
-            contentHtml = o.optString("content", ""),
+            title = o.optStr("title", "校园资讯"),
+            columnName = o.optStr("columnName").ifBlank { defaultCol },
+            publishTime = o.optStr("publishTime")
+                .ifBlank { o.optStr("releaseTime") }
+                .ifBlank { o.optStr("createTime") }
+                .take(16),
+            summary = o.optStr("summary")
+                .ifBlank { o.optStr("description") }
+                .ifBlank { o.optStr("subTitle") },
+            contentHtml = o.optStr("content"),
             url = rawUrl
         )
     }
 
     suspend fun fetchCurrentWeek(token: String): Int {
-        val root = getJson("$PORTAL_API/v1/calendar/share/schedule/getWeekOfTeaching", token) ?: return 1
-        val d = root.optJSONObject("data")
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.CHINA).format(Calendar.getInstance(Locale.CHINA).time)
+        val rand = (100..999).random()
+        val root = getJson(
+            "$PORTAL_API/v1/calendar/share/schedule/getWeekOfTeaching?today=$today&random_number=$rand",
+            token,
+            "week_of_teaching"
+        ) ?: return 1
+        var d = root.optJSONObject("data")
+        if (d?.optJSONObject("data") != null) d = d.optJSONObject("data")
         if (d != null) {
+            val dateArr = d.optJSONArray("date")
+            if (dateArr != null && dateArr.length() > 0) {
+                val wk = dateArr.optInt(0, -1)
+                if (wk in 1..24) return wk
+            }
             val w = d.optInt("week", -1).takeIf { it > 0 }
                 ?: d.optInt("teachingWeek", -1).takeIf { it > 0 }
                 ?: d.optInt("currentWeek", -1).takeIf { it > 0 }
