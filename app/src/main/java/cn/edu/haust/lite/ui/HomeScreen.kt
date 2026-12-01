@@ -54,6 +54,7 @@ fun HomeScreen(
     quickServices: List<ServiceItem>,
     news: List<NewsItem>,
     isDemo: Boolean,
+    vpnStatus: String = "",
     onRefresh: () -> Unit,
     onOpenService: (ServiceItem) -> Unit,
     onOpenNewsUrl: (String, String) -> Unit
@@ -82,6 +83,10 @@ fun HomeScreen(
                         if (summary.weatherText.isNotBlank()) {
                             if (isNotEmpty()) append(" · ")
                             append("${summary.weatherText} ${summary.temperature}")
+                        }
+                        if (vpnStatus.isNotBlank()) {
+                            if (isNotEmpty()) append(" · ")
+                            append(vpnStatus)
                         }
                         if (isDemo) {
                             if (isNotEmpty()) append(" · ")

@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import cn.edu.haust.lite.data.DemoRepository
 import cn.edu.haust.lite.data.HaustApi
+import cn.edu.haust.lite.data.HaustWebVpn
 import cn.edu.haust.lite.data.SessionStore
 import cn.edu.haust.lite.model.CampusCardSummary
 import cn.edu.haust.lite.model.MessageItem
@@ -88,6 +89,7 @@ private fun HaustLiteRoot(session: SessionStore) {
     var scheduleEvents by remember { mutableStateOf<List<ScheduleEvent>>(emptyList()) }
     var messages by remember { mutableStateOf<List<MessageItem>>(emptyList()) }
     var tasks by remember { mutableStateOf<List<TaskItem>>(emptyList()) }
+    var vpnStatus by remember { mutableStateOf("") }
 
     fun loadAllData() {
         if (session.isDemoMode) {
@@ -105,6 +107,7 @@ private fun HaustLiteRoot(session: SessionStore) {
         if (token.isBlank()) return
         scope.launch {
             profile = session.decodeJwtProfile()
+            val vpnJob = async { HaustWebVpn.autoConnect(token) }
             val profJob = async { HaustApi.fetchUserProfile(token) }
             val sumJob = async { HaustApi.fetchCampusSummary(token) }
             val svcJob = async { HaustApi.fetchAllServices(token) }
@@ -125,6 +128,7 @@ private fun HaustLiteRoot(session: SessionStore) {
             scheduleEvents = HaustApi.fetchScheduleEvents(token, 0)
             messages = msgJob.await()
             tasks = todoJob.await() + doneJob.await() + applyJob.await()
+            vpnStatus = vpnJob.await()
         }
     }
 
@@ -185,6 +189,7 @@ private fun HaustLiteRoot(session: SessionStore) {
                             quickServices = services.filter { it.isCollected }.ifEmpty { services },
                             news = news,
                             isDemo = isDemo,
+                            vpnStatus = vpnStatus,
                             onRefresh = { loadAllData() },
                             onOpenService = { svc ->
                                 WebViewActivity.openService(context, svc.name, svc.url, tokenAccept = svc.tokenAccept)
@@ -256,14 +261,6 @@ private fun HaustLiteRoot(session: SessionStore) {
                                             tokenAccept = svc.tokenAccept
                                         )
                                     }
-                                },
-                                onOpenWebVpn = {
-                                    WebViewActivity.openService(
-                                        context,
-                                        "河科大 WebVPN",
-                                        "https://vpn.haust.edu.cn/",
-                                        useCasSso = false
-                                    )
                                 }
                             )
                         }

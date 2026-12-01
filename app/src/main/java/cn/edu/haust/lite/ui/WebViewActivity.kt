@@ -50,6 +50,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import cn.edu.haust.lite.data.HaustApi
+import cn.edu.haust.lite.data.HaustWebVpn
 import cn.edu.haust.lite.data.SessionStore
 import cn.edu.haust.lite.ui.theme.HaustLiteTheme
 
@@ -85,7 +86,12 @@ class WebViewActivity : ComponentActivity() {
                 cookies = emptyMap()
             )
         } else {
-            HaustApi.prepareServiceRequest(rawUrl, session.idToken, tokenAccept)
+            val baseReq = HaustApi.prepareServiceRequest(rawUrl, session.idToken, tokenAccept)
+            val routedUrl = HaustWebVpn.rewriteUrlIfNeeded(baseReq.url)
+            baseReq.copy(
+                url = routedUrl,
+                cookies = baseReq.cookies + HaustWebVpn.getVpnCookies()
+            )
         }
         val targetUrl = prepared.url
         Log.d("HaustWebView", "Opening title=$initialTitle rawUrl=$rawUrl tokenAccept=$tokenAccept -> targetUrl=$targetUrl headers=${prepared.headers.keys} cookies=${prepared.cookies.keys}")
@@ -170,11 +176,13 @@ class WebViewActivity : ComponentActivity() {
                                 val cm = CookieManager.getInstance()
                                 cm.setAcceptCookie(true)
                                 cm.setAcceptThirdPartyCookies(this, true)
-                                // Inject required SSO cookies (e.g. userToken / idToken) before loading
+                                // Inject required SSO & WebVPN cookies before loading
+                                HaustWebVpn.syncCookiesToWebView()
                                 prepared.cookies.forEach { (k, v) ->
                                     cm.setCookie(targetUrl, "$k=$v; Path=/")
                                     cm.setCookie("https://i.haust.edu.cn", "$k=$v; Path=/")
                                     cm.setCookie("https://cas.haust.edu.cn", "$k=$v; Path=/")
+                                    cm.setCookie("https://vpn.haust.edu.cn", "$k=$v; Domain=.vpn.haust.edu.cn; Path=/")
                                 }
                                 cm.flush()
                                 settings.apply {
