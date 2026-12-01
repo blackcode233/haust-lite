@@ -1,5 +1,6 @@
 package cn.edu.haust.lite.data
 
+import android.util.Log
 import cn.edu.haust.lite.model.CampusCardSummary
 import cn.edu.haust.lite.model.MessageItem
 import cn.edu.haust.lite.model.NewsItem
@@ -361,6 +362,9 @@ object HaustApi {
         val cat = obj.optStr("categoryName")
             .ifBlank { obj.optStr("tagName", defaultCat) }
         val tokenAccept = obj.optStr("tokenAccept")
+        if (name.contains("课表") || name.contains("充值") || name.contains("成绩")) {
+            Log.d("HaustApi", "Service[$name] raw=${obj.toString().take(500)}")
+        }
         return ServiceItem(
             id = id,
             name = name,

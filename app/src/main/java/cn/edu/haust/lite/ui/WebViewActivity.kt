@@ -5,11 +5,16 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.net.http.SslError
 import android.os.Bundle
+import android.util.Log
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -80,6 +85,7 @@ class WebViewActivity : ComponentActivity() {
             HaustApi.prepareServiceRequest(rawUrl, session.idToken, tokenAccept)
         }
         val targetUrl = prepared.url
+        Log.d("HaustWebView", "Opening title=$initialTitle rawUrl=$rawUrl tokenAccept=$tokenAccept -> targetUrl=$targetUrl headers=${prepared.headers.keys} cookies=${prepared.cookies.keys}")
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -182,6 +188,11 @@ class WebViewActivity : ComponentActivity() {
                                     override fun onReceivedTitle(view: WebView?, title: String?) {
                                         if (!title.isNullOrBlank()) pageTitle = title
                                     }
+
+                                    override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                                        Log.d("HaustWebView", "CONSOLE[${consoleMessage?.messageLevel()}]: ${consoleMessage?.message()}")
+                                        return super.onConsoleMessage(consoleMessage)
+                                    }
                                 }
                                 webViewClient = object : WebViewClient() {
                                     override fun shouldOverrideUrlLoading(
@@ -203,6 +214,7 @@ class WebViewActivity : ComponentActivity() {
 
                                     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                                         loadErrorMsg = null
+                                        Log.d("HaustWebView", "onPageStarted: $url")
                                         if (captureToken && !url.isNullOrBlank()) {
                                             tryCaptureTokenFromUrl(url, session)
                                         }
@@ -213,13 +225,41 @@ class WebViewActivity : ComponentActivity() {
                                         request: WebResourceRequest?,
                                         error: WebResourceError?
                                     ) {
+                                        Log.e("HaustWebView", "onReceivedError main=${request?.isForMainFrame} code=${error?.errorCode} desc=${error?.description} url=${request?.url}")
                                         if (request?.isForMainFrame == true) {
                                             val desc = error?.description?.toString().orEmpty()
                                             loadErrorMsg = "页面加载失败 ($desc)。若为校内服务，请确认已连接校园网或 VPN，或点右上角在系统浏览器打开。\n地址: ${request.url}"
                                         }
                                     }
 
+                                    override fun onReceivedHttpError(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                        errorResponse: WebResourceResponse?
+                                    ) {
+                                        Log.e("HaustWebView", "onReceivedHttpError main=${request?.isForMainFrame} status=${errorResponse?.statusCode} url=${request?.url}")
+                                        if (request?.isForMainFrame == true) {
+                                            loadErrorMsg = "HTTP ${errorResponse?.statusCode} (${errorResponse?.reasonPhrase})\n地址: ${request.url}"
+                                        }
+                                    }
+
+                                    override fun onReceivedSslError(
+                                        view: WebView?,
+                                        handler: SslErrorHandler?,
+                                        error: SslError?
+                                    ) {
+                                        Log.e("HaustWebView", "onReceivedSslError primaryError=${error?.primaryError} url=${error?.url}")
+                                        loadErrorMsg = "HTTPS 证书校验异常 (code=${error?.primaryError})：${error?.url}"
+                                        handler?.cancel()
+                                    }
+
                                     override fun onPageFinished(view: WebView?, url: String?) {
+                                        Log.d("HaustWebView", "onPageFinished: $url")
+                                        view?.evaluateJavascript(
+                                            "(function(){return (document.title||'') + ' | ' + (document.body ? document.body.innerText.slice(0,180) : '');})()"
+                                        ) { snippet ->
+                                            Log.d("HaustWebView", "DOM: $snippet")
+                                        }
                                         if (captureToken && view != null) {
                                             // Also inspect localStorage / cookies for idToken after CAS redirect
                                             view.evaluateJavascript(
