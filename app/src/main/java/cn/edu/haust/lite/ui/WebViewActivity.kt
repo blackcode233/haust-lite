@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -27,7 +28,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.getValue
@@ -36,6 +39,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import cn.edu.haust.lite.data.HaustApi
 import cn.edu.haust.lite.data.SessionStore
@@ -51,6 +55,7 @@ class WebViewActivity : ComponentActivity() {
     private var webViewRef: WebView? = null
     private var pageTitle by mutableStateOf("校园服务")
     private var loadProgress by mutableIntStateOf(0)
+    private var loadErrorMsg by mutableStateOf<String?>(null)
 
     @OptIn(ExperimentalMaterial3Api::class)
     @SuppressLint("SetJavaScriptEnabled")
@@ -65,11 +70,16 @@ class WebViewActivity : ComponentActivity() {
         val tokenAccept = intent.getStringExtra(EXTRA_TOKEN_ACCEPT).orEmpty()
         pageTitle = initialTitle
 
-        val targetUrl = if (captureToken || !useCasSso) {
-            rawUrl.ifBlank { HaustApi.SUPERAPP_H5 }
+        val prepared = if (captureToken || !useCasSso) {
+            HaustApi.PreparedServiceRequest(
+                url = rawUrl.ifBlank { HaustApi.SUPERAPP_H5 },
+                headers = emptyMap(),
+                cookies = emptyMap()
+            )
         } else {
-            HaustApi.buildServiceUrl(rawUrl, session.idToken, tokenAccept)
+            HaustApi.prepareServiceRequest(rawUrl, session.idToken, tokenAccept)
         }
+        val targetUrl = prepared.url
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -120,6 +130,19 @@ class WebViewActivity : ComponentActivity() {
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             }
+                            loadErrorMsg?.let { err ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = err,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 ) { innerPadding ->
@@ -130,8 +153,16 @@ class WebViewActivity : ComponentActivity() {
                         factory = { ctx ->
                             WebView(ctx).apply {
                                 webViewRef = this
-                                CookieManager.getInstance().setAcceptCookie(true)
-                                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                                val cm = CookieManager.getInstance()
+                                cm.setAcceptCookie(true)
+                                cm.setAcceptThirdPartyCookies(this, true)
+                                // Inject required SSO cookies (e.g. userToken / idToken) before loading
+                                prepared.cookies.forEach { (k, v) ->
+                                    cm.setCookie(targetUrl, "$k=$v; Path=/")
+                                    cm.setCookie("https://i.haust.edu.cn", "$k=$v; Path=/")
+                                    cm.setCookie("https://cas.haust.edu.cn", "$k=$v; Path=/")
+                                }
+                                cm.flush()
                                 settings.apply {
                                     javaScriptEnabled = true
                                     domStorageEnabled = true
@@ -141,6 +172,7 @@ class WebViewActivity : ComponentActivity() {
                                     builtInZoomControls = true
                                     displayZoomControls = false
                                     mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                    userAgentString = "${userAgentString} uni-app SuperApp"
                                 }
                                 webChromeClient = object : WebChromeClient() {
                                     override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -170,8 +202,20 @@ class WebViewActivity : ComponentActivity() {
                                     }
 
                                     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                        loadErrorMsg = null
                                         if (captureToken && !url.isNullOrBlank()) {
                                             tryCaptureTokenFromUrl(url, session)
+                                        }
+                                    }
+
+                                    override fun onReceivedError(
+                                        view: WebView?,
+                                        request: WebResourceRequest?,
+                                        error: WebResourceError?
+                                    ) {
+                                        if (request?.isForMainFrame == true) {
+                                            val desc = error?.description?.toString().orEmpty()
+                                            loadErrorMsg = "页面加载失败 ($desc)。若为校内服务，请确认已连接校园网或 VPN，或点右上角在系统浏览器打开。\n地址: ${request.url}"
                                         }
                                     }
 
@@ -190,10 +234,8 @@ class WebViewActivity : ComponentActivity() {
                                     }
                                 }
 
-                                val headers = if (session.idToken.isNotBlank()) {
-                                    mapOf("X-Id-Token" to session.idToken)
-                                } else {
-                                    emptyMap()
+                                val headers = prepared.headers.ifEmpty {
+                                    if (session.idToken.isNotBlank()) mapOf("X-Id-Token" to session.idToken) else emptyMap()
                                 }
                                 loadUrl(targetUrl, headers)
                             }

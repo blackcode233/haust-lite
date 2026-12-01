@@ -63,14 +63,32 @@ object HaustApi {
         }
     }
 
+    data class PreparedServiceRequest(
+        val url: String,
+        val headers: Map<String, String>,
+        val cookies: Map<String, String>
+    )
+
     /**
-     * Exact port of HAUST SuperApp's `addParamByTokenAccept` + CAS URL handling.
-     * Only wraps with CAS login when `tokenAccept` specifies `tokenType == "cas"`.
+     * Exact port of HAUST SuperApp's `addParamByTokenAccept` + native WebView `cookie`/`header` injection.
      */
-    fun buildServiceUrl(targetUrl: String, idToken: String, tokenAccept: String = ""): String {
-        if (targetUrl.isBlank()) return SUPERAPP_H5
-        if (idToken.isBlank()) return targetUrl
+    fun prepareServiceRequest(
+        targetUrl: String,
+        idToken: String,
+        tokenAccept: String = ""
+    ): PreparedServiceRequest {
+        if (targetUrl.isBlank()) {
+            return PreparedServiceRequest(SUPERAPP_H5, emptyMap(), emptyMap())
+        }
+        if (idToken.isBlank()) {
+            return PreparedServiceRequest(targetUrl.trim(), emptyMap(), emptyMap())
+        }
         var url = targetUrl.trim()
+        val headers = linkedMapOf("X-Id-Token" to idToken)
+        val cookies = linkedMapOf(
+            "idToken" to idToken,
+            "userToken" to idToken
+        )
         var handled = false
 
         if (tokenAccept.isNotBlank()) {
@@ -81,13 +99,24 @@ object HaustApi {
                     val tokenType = item.optStr("tokenType").lowercase(Locale.ROOT)
                     val tokenKey = item.optStr("tokenKey")
                     if (tokenType.isBlank() || tokenKey.isBlank()) continue
-                    if (tokenType == "cas" && !url.startsWith(tokenKey)) {
-                        val encoded = URLEncoder.encode(url, "UTF-8")
-                        url = "$tokenKey?service=$encoded&idToken=$idToken"
-                        handled = true
-                    } else if (tokenType == "url") {
-                        url = appendQueryParam(url, tokenKey, idToken)
-                        handled = true
+                    when (tokenType) {
+                        "cas" -> if (!url.startsWith(tokenKey)) {
+                            val encoded = URLEncoder.encode(url, "UTF-8")
+                            url = "$tokenKey?service=$encoded&idToken=$idToken"
+                            handled = true
+                        }
+                        "url" -> {
+                            url = appendQueryParam(url, tokenKey, idToken)
+                            handled = true
+                        }
+                        "cookie" -> {
+                            cookies[tokenKey] = idToken
+                            handled = true
+                        }
+                        "header" -> {
+                            headers[tokenKey] = idToken
+                            handled = true
+                        }
                     }
                 }
             }
@@ -96,7 +125,7 @@ object HaustApi {
         if (!handled && url.startsWith(CAS_URL) && !url.contains("idToken=")) {
             url = appendQueryParam(url, "idToken", idToken)
         }
-        return url
+        return PreparedServiceRequest(url, headers, cookies)
     }
 
     /**
@@ -277,18 +306,20 @@ object HaustApi {
                     ?: obj.optJSONArray("serviceList")
                     ?: obj.optJSONArray("children")
                 if (children != null) {
-                    val cat = obj.optString("name")
-                        .ifBlank { obj.optString("labelName") }
-                        .ifBlank { obj.optString("tagName") }
-                        .ifBlank { obj.optString("title", "校园服务") }
+                    val cat = obj.optStr("label")
+                        .ifBlank { obj.optStr("name") }
+                        .ifBlank { obj.optStr("labelName") }
+                        .ifBlank { obj.optStr("tagName") }
+                        .ifBlank { obj.optStr("title", "校园服务") }
                     for (j in 0 until children.length()) {
                         children.optJSONObject(j)?.let { s ->
                             addIfNew(parseService(s, cat, collectedIds))
                         }
                     }
                 } else {
-                    val cat = obj.optString("categoryName")
-                        .ifBlank { obj.optString("tagName", "校园服务") }
+                    val cat = obj.optStr("categoryName")
+                        .ifBlank { obj.optStr("label") }
+                        .ifBlank { obj.optStr("tagName", "校园服务") }
                     addIfNew(parseService(obj, cat, collectedIds))
                 }
             }
@@ -323,7 +354,8 @@ object HaustApi {
             .ifBlank { obj.optStr("mobileUrl") }
             .ifBlank { obj.optStr("h5Url") }
             .ifBlank { obj.optStr("url") }
-        val desc = obj.optStr("serviceDesc")
+        val desc = obj.optStr("desc")
+            .ifBlank { obj.optStr("serviceDesc") }
             .ifBlank { obj.optStr("description") }
             .ifBlank { obj.optStr("summary") }
         val cat = obj.optStr("categoryName")
@@ -425,7 +457,9 @@ object HaustApi {
         if (d != null) {
             val dateArr = d.optJSONArray("date")
             if (dateArr != null && dateArr.length() > 0) {
-                val wk = dateArr.optInt(0, -1)
+                val rawFirst = dateArr.optString(0, "").trim()
+                val wk = rawFirst.substringBefore(",").trim().toIntOrNull()
+                    ?: dateArr.optInt(0, -1)
                 if (wk in 1..24) return wk
             }
             val w = d.optInt("week", -1).takeIf { it > 0 }
@@ -597,14 +631,15 @@ object HaustApi {
 
     suspend fun fetchTasks(token: String, category: String): List<TaskItem> {
         val (primaryPath, fallbackPath) = when (category) {
-            "done" -> "/api/ttc/center-list/getHandleList" to "/v1/transaction/myHandle"
-            "apply" -> "/api/ttc/center-list/getInitiateList" to "/v1/transaction/myApplyAll"
-            else -> "/api/ttc/center-list/getToDoList" to "/v1/transaction/myTodo"
+            "done" -> "/api/ttc/center-list/getHandleList?pageNo=1&pageSize=20" to "/v1/transaction/myHandle?pageNo=1&pageSize=20"
+            "apply" -> "/api/ttc/center-list/getInitiateList?pageNo=1&pageSize=20&status=progress" to "/v1/transaction/myApplyAll?pageNo=1&pageSize=20"
+            else -> "/api/ttc/center-list/getToDoList?pageNo=1&pageSize=20" to "/v1/transaction/myTodo?pageNo=1&pageSize=20"
         }
-        val root = getJson("$TASK_API$primaryPath?pageNo=1&pageSize=20", token, "tasks_$category")
-            ?: getJson("$TASK_API$fallbackPath?pageNo=1&pageSize=20", token, "tasks_${category}_fb")
+        val root = getJson("$TASK_API$primaryPath", token, "tasks_$category")
+            ?: getJson("$TASK_API$fallbackPath", token, "tasks_${category}_fb")
             ?: return emptyList()
-        val arr = root.optJSONObject("data")?.optJSONArray("records")
+        val arr = root.optJSONObject("data")?.optJSONArray("items")
+            ?: root.optJSONObject("data")?.optJSONArray("records")
             ?: root.optJSONObject("data")?.optJSONArray("list")
             ?: root.optJSONArray("data")
             ?: return emptyList()

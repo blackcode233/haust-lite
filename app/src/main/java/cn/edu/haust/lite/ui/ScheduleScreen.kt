@@ -18,6 +18,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FloatingActionButton
@@ -48,7 +49,8 @@ fun ScheduleScreen(
     currentWeek: Int,
     events: List<ScheduleEvent>,
     onChangeWeek: (Int) -> Unit,
-    onAddPersonalEvent: (title: String, location: String, dayOfWeek: Int, startSection: Int) -> Unit
+    onAddPersonalEvent: (title: String, location: String, dayOfWeek: Int, startSection: Int) -> Unit,
+    onOpenCourseTableService: (() -> Unit)? = null
 ) {
     var selectedDay by remember { mutableIntStateOf(1) }
     var detailEvent by remember { mutableStateOf<ScheduleEvent?>(null) }
@@ -147,6 +149,12 @@ fun ScheduleScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (onOpenCourseTableService != null) {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Button(onClick = onOpenCourseTableService) {
+                            Text("打开「课表查询」服务")
+                        }
+                    }
                 }
             } else {
                 LazyColumn(

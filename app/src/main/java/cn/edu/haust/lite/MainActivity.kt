@@ -212,40 +212,53 @@ private fun HaustLiteRoot(session: SessionStore) {
                             }
                         )
 
-                        MainTab.SCHEDULE -> ScheduleScreen(
-                            currentWeek = currentWeek,
-                            events = scheduleEvents,
-                            onChangeWeek = { wk ->
-                                currentWeek = wk
-                                if (!isDemo) {
-                                    scope.launch {
-                                        scheduleEvents = HaustApi.fetchScheduleEvents(
-                                            session.idToken,
-                                            wk - baseCurrentWeek
+                        MainTab.SCHEDULE -> {
+                            val courseSvc = services.firstOrNull { it.name.contains("课表") }
+                            ScheduleScreen(
+                                currentWeek = currentWeek,
+                                events = scheduleEvents,
+                                onChangeWeek = { wk ->
+                                    currentWeek = wk
+                                    if (!isDemo) {
+                                        scope.launch {
+                                            scheduleEvents = HaustApi.fetchScheduleEvents(
+                                                session.idToken,
+                                                wk - baseCurrentWeek
+                                            )
+                                        }
+                                    }
+                                },
+                                onAddPersonalEvent = { title, location, day, section ->
+                                    val newEv = ScheduleEvent(
+                                        id = "local_${System.currentTimeMillis()}",
+                                        title = title,
+                                        location = location,
+                                        dayOfWeek = day,
+                                        startSection = section,
+                                        endSection = (section + 1).coerceAtMost(12),
+                                        isPersonal = true
+                                    )
+                                    scheduleEvents = scheduleEvents + newEv
+                                    if (!isDemo) {
+                                        scope.launch {
+                                            HaustApi.savePersonalSchedule(
+                                                session.idToken, title, location, day, section
+                                            )
+                                        }
+                                    }
+                                },
+                                onOpenCourseTableService = courseSvc?.let { svc ->
+                                    {
+                                        WebViewActivity.openService(
+                                            context,
+                                            svc.name,
+                                            svc.url,
+                                            tokenAccept = svc.tokenAccept
                                         )
                                     }
                                 }
-                            },
-                            onAddPersonalEvent = { title, location, day, section ->
-                                val newEv = ScheduleEvent(
-                                    id = "local_${System.currentTimeMillis()}",
-                                    title = title,
-                                    location = location,
-                                    dayOfWeek = day,
-                                    startSection = section,
-                                    endSection = (section + 1).coerceAtMost(12),
-                                    isPersonal = true
-                                )
-                                scheduleEvents = scheduleEvents + newEv
-                                if (!isDemo) {
-                                    scope.launch {
-                                        HaustApi.savePersonalSchedule(
-                                            session.idToken, title, location, day, section
-                                        )
-                                    }
-                                }
-                            }
-                        )
+                            )
+                        }
 
                         MainTab.INBOX -> InboxScreen(
                             messages = messages,
