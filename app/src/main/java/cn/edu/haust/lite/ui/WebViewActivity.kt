@@ -50,7 +50,7 @@ class WebViewActivity : ComponentActivity() {
 
     private var webViewRef: WebView? = null
     private var pageTitle by mutableStateOf("校园服务")
-    private var progress by mutableIntStateOf(0)
+    private var loadProgress by mutableIntStateOf(0)
 
     @OptIn(ExperimentalMaterial3Api::class)
     @SuppressLint("SetJavaScriptEnabled")
@@ -113,9 +113,9 @@ class WebViewActivity : ComponentActivity() {
                                     }
                                 }
                             )
-                            if (progress in 1..99) {
+                            if (loadProgress in 1..99) {
                                 LinearProgressIndicator(
-                                    progress = { progress / 100f },
+                                    progress = { loadProgress / 100f },
                                     modifier = Modifier.fillMaxWidth()
                                 )
                             }
@@ -143,7 +143,7 @@ class WebViewActivity : ComponentActivity() {
                                 }
                                 webChromeClient = object : WebChromeClient() {
                                     override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                        progress = newProgress
+                                        loadProgress = newProgress
                                     }
 
                                     override fun onReceivedTitle(view: WebView?, title: String?) {
