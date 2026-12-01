@@ -1,0 +1,3 @@
+-keep class cn.edu.haust.lite.model.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**

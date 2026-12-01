@@ -1,0 +1,248 @@
+package cn.edu.haust.lite.ui
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Bundle
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.viewinterop.AndroidView
+import cn.edu.haust.lite.data.HaustApi
+import cn.edu.haust.lite.data.SessionStore
+import cn.edu.haust.lite.ui.theme.HaustLiteTheme
+
+/**
+ * Lightweight native WebView host for:
+ * 1) Opening any HAUST campus H5 service with automatic CAS SSO (`idToken` + `X-Id-Token`).
+ * 2) Official CAS WebView login mode that captures `idToken` after user signs in.
+ */
+class WebViewActivity : ComponentActivity() {
+
+    private var webViewRef: WebView? = null
+    private var pageTitle by mutableStateOf("校园服务")
+    private var progress by mutableIntStateOf(0)
+
+    @OptIn(ExperimentalMaterial3Api::class)
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        val session = SessionStore(this)
+        val rawUrl = intent.getStringExtra(EXTRA_URL).orEmpty()
+        val initialTitle = intent.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "校园服务" }
+        val captureToken = intent.getBooleanExtra(EXTRA_CAPTURE_TOKEN, false)
+        val useCasSso = intent.getBooleanExtra(EXTRA_USE_CAS_SSO, true)
+        pageTitle = initialTitle
+
+        val targetUrl = if (captureToken || !useCasSso) {
+            rawUrl.ifBlank { HaustApi.SUPERAPP_H5 }
+        } else {
+            HaustApi.buildCasSsoUrl(rawUrl, session.idToken)
+        }
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                val wv = webViewRef
+                if (wv != null && wv.canGoBack()) {
+                    wv.goBack()
+                } else {
+                    finish()
+                }
+            }
+        })
+
+        setContent {
+            HaustLiteTheme(darkTheme = session.darkTheme) {
+                Scaffold(
+                    topBar = {
+                        Column {
+                            TopAppBar(
+                                title = {
+                                    Text(
+                                        text = pageTitle,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                navigationIcon = {
+                                    IconButton(onClick = { finish() }) {
+                                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                                    }
+                                },
+                                actions = {
+                                    IconButton(onClick = { webViewRef?.reload() }) {
+                                        Icon(Icons.Default.Refresh, contentDescription = "刷新")
+                                    }
+                                    IconButton(onClick = {
+                                        val current = webViewRef?.url ?: targetUrl
+                                        runCatching {
+                                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(current)))
+                                        }
+                                    }) {
+                                        Icon(Icons.Default.OpenInBrowser, contentDescription = "浏览器打开")
+                                    }
+                                }
+                            )
+                            if (progress in 1..99) {
+                                LinearProgressIndicator(
+                                    progress = { progress / 100f },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+                ) { innerPadding ->
+                    AndroidView(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding),
+                        factory = { ctx ->
+                            WebView(ctx).apply {
+                                webViewRef = this
+                                CookieManager.getInstance().setAcceptCookie(true)
+                                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                                settings.apply {
+                                    javaScriptEnabled = true
+                                    domStorageEnabled = true
+                                    databaseEnabled = true
+                                    useWideViewPort = true
+                                    loadWithOverviewMode = true
+                                    builtInZoomControls = true
+                                    displayZoomControls = false
+                                    mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                                }
+                                webChromeClient = object : WebChromeClient() {
+                                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                        progress = newProgress
+                                    }
+
+                                    override fun onReceivedTitle(view: WebView?, title: String?) {
+                                        if (!title.isNullOrBlank()) pageTitle = title
+                                    }
+                                }
+                                webViewClient = object : WebViewClient() {
+                                    override fun shouldOverrideUrlLoading(
+                                        view: WebView?,
+                                        request: WebResourceRequest?
+                                    ): Boolean {
+                                        val u = request?.url?.toString().orEmpty()
+                                        if (captureToken) {
+                                            tryCaptureTokenFromUrl(u, session)
+                                        }
+                                        if (u.startsWith("http://") || u.startsWith("https://")) {
+                                            return false
+                                        }
+                                        runCatching {
+                                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u)))
+                                        }
+                                        return true
+                                    }
+
+                                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                        if (captureToken && !url.isNullOrBlank()) {
+                                            tryCaptureTokenFromUrl(url, session)
+                                        }
+                                    }
+
+                                    override fun onPageFinished(view: WebView?, url: String?) {
+                                        if (captureToken && view != null) {
+                                            // Also inspect localStorage / cookies for idToken after CAS redirect
+                                            view.evaluateJavascript(
+                                                "(function(){return localStorage.getItem('idToken') || '';})()"
+                                            ) { raw ->
+                                                val cleaned = raw?.trim()?.trim('"').orEmpty()
+                                                if (cleaned.length > 20 && cleaned != "null") {
+                                                    completeTokenCapture(cleaned, session)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                val headers = if (session.idToken.isNotBlank()) {
+                                    mapOf("X-Id-Token" to session.idToken)
+                                } else {
+                                    emptyMap()
+                                }
+                                loadUrl(targetUrl, headers)
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    private fun tryCaptureTokenFromUrl(url: String, session: SessionStore) {
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return
+        val token = uri.getQueryParameter("idToken").orEmpty()
+        if (token.length > 20) {
+            completeTokenCapture(token, session)
+        }
+    }
+
+    private fun completeTokenCapture(token: String, session: SessionStore) {
+        session.idToken = token
+        session.isDemoMode = false
+        setResult(RESULT_OK, Intent().putExtra(RESULT_ID_TOKEN, token))
+        finish()
+    }
+
+    companion object {
+        const val EXTRA_URL = "extra_url"
+        const val EXTRA_TITLE = "extra_title"
+        const val EXTRA_CAPTURE_TOKEN = "extra_capture_token"
+        const val EXTRA_USE_CAS_SSO = "extra_use_cas_sso"
+        const val RESULT_ID_TOKEN = "result_id_token"
+
+        fun openService(context: Context, title: String, url: String, useCasSso: Boolean = true) {
+            val intent = Intent(context, WebViewActivity::class.java).apply {
+                putExtra(EXTRA_TITLE, title)
+                putExtra(EXTRA_URL, url)
+                putExtra(EXTRA_USE_CAS_SSO, useCasSso)
+                putExtra(EXTRA_CAPTURE_TOKEN, false)
+            }
+            context.startActivity(intent)
+        }
+
+        fun createCasLoginIntent(context: Context): Intent {
+            val loginUrl = "${HaustApi.CAS_URL}login?service=${Uri.encode(HaustApi.SUPERAPP_H5)}"
+            return Intent(context, WebViewActivity::class.java).apply {
+                putExtra(EXTRA_TITLE, "河南科技大学统一身份认证")
+                putExtra(EXTRA_URL, loginUrl)
+                putExtra(EXTRA_USE_CAS_SSO, false)
+                putExtra(EXTRA_CAPTURE_TOKEN, true)
+            }
+        }
+    }
+}
